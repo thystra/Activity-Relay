@@ -10,6 +10,13 @@
   canonical artifacts, and publishes the release with those assets and the
   versioned release notes. The manual dispatch remains available to rebuild an
   existing tag. See `docs/RELEASING.md`.
+- Copy each published Forgejo release to the GitHub mirror
+  `thystra/Activity-Relay` with the same body, prerelease flag, and asset
+  bytes. The copy waits for the push mirror to deliver the tag and never
+  creates a tag on GitHub. It uses the `GH_RELEASE_MIRROR_TOKEN` Actions
+  secret and is skipped with a warning when that secret is absent. A
+  mirror-only manual dispatch copies an existing release without rebuilding.
+  See `docs/RELEASING.md`.
 
 ## [3.1.1] - 2026-12-31
 
