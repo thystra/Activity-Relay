@@ -5,14 +5,12 @@ repository and release authority. GitHub is a downstream public mirror and
 independent-validation surface; mirrored commits or tags must not cause GitHub
 to publish release artifacts or mutable container tags.
 
-The current GitHub release workflow is deliberately manual and
-validation-only. Forgejo owns the manual canonical release-artifact build and
-the authoritative exact-byte publication path proven during the 3.0 RC cycle.
-The build accepts only an exact reviewed commit and version and does not publish
-by itself. Do not tag a new release until that workflow has passed on the exact
-release-preparation commit, its retained artifact set has been inspected, and
-the accepted bytes are identified for publication. Do not tag merely to
-exercise either workflow.
+The GitHub release workflow is deliberately manual and validation-only.
+Forgejo owns the canonical release build and publication. Pushing a signed
+version tag (`vX.Y.Z` or `vX.Y.Z-rcN`) to Forgejo runs the **Canonical
+Release** workflow, which checks the tag, re-runs the release validation, builds
+the canonical artifact set, and publishes the Forgejo release with those
+artifacts. Do not push a release tag merely to exercise the workflow.
 
 ## Version and tag policy
 
@@ -89,17 +87,12 @@ package's internal Debian version is unchanged.
     outside the public repository.
 22. Commit and push the release preparation to the authoritative Forgejo
     repository.
-23. Run the manual canonical Forgejo release-artifact workflow against the
-    exact reviewed commit and version. Inspect its public artifacts and retained
-    evidence, and verify every checksum.
-24. Confirm an exact-byte publication path exists for that artifact set. Do not
-    rebuild the Debian package or OCI archive after acceptance. If exact-byte
-    promotion is not available, stop.
-25. Create and push the annotated tag to Forgejo only after the accepted
-    canonical bytes are identified unambiguously.
-26. Publish those exact accepted bytes and only the reviewed versioned release
-    notes for that artifact set.
-27. Verify the canonical published release, checksums, package metadata, packaged
+23. Merge the release preparation into `master` and confirm that the Forgejo
+    push CI passed on the merged commit.
+24. Create and push the signed annotated tag on the merged `master` commit (see
+    [Tag the release commit](#tag-the-release-commit)). The tag push runs the
+    canonical release workflow, which builds and publishes the release.
+25. Verify the canonical published release, checksums, package metadata, packaged
     examples, container manifests, and downstream mirror propagation.
 
 ## Local validation
@@ -205,30 +198,71 @@ dpkg-deb -x "$package" "$extract"
 test "$("$extract/usr/bin/relay" --version)" = "relay version $APP_VERSION"
 ```
 
-## Canonical release artifact build
+## Canonical release
 
-Before creating a release tag, dispatch **Canonical Release Artifacts**
-from Forgejo on the exact release-preparation commit. Supply:
+Pushing a signed version tag to Forgejo runs
+`.forgejo/workflows/release.yml` (**Canonical Release**). Before building, the
+workflow fails without publishing anything unless all of these hold:
+
+- the tag is `vX.Y.Z` or `vX.Y.Z-rcN`;
+- the checked-out commit is the commit the tag points to, and the working tree
+  is clean;
+- the tagged commit is on `master`;
+- the tag version matches the application version in `debian/changelog`, and
+  the changelog distribution is `noble`;
+- `CHANGELOG.md` has a `## [X.Y.Z]` section for the version;
+- when `docs/releases/vX.Y.Z.md` exists, it records both:
+
+  ```text
+  - Application version: `X.Y.Z` or `X.Y.Z-rcN`
+  - Debian package version: `X.Y.Z-1` or `X.Y.Z~rcN-1`
+  ```
+
+- for a stable tag, the image tags in `.env.example` and `compose.yml` match
+  the version. Release candidates may leave those references on the previous
+  stable image.
+
+The tag signature is checked and reported in the workflow log, but a signature
+that cannot be verified in the runner does not block the release.
+
+The workflow then re-runs the release validation (formatting, `go vet`, the
+Redis-backed Go and race suites, and the Python tests), validates the Caddy
+example, builds the Debian package, CycloneDX SBOM, and multi-architecture OCI
+archive, checks that both `linux/amd64` and `linux/arm64` images report the
+release version, and wraps the result in one deterministic
+`activity-relay-canonical.tar`, which is retained as a workflow artifact for 30
+days.
+
+Finally it publishes the Forgejo release for the tag. The release body is
+`docs/releases/vX.Y.Z.md` when that file exists, otherwise the matching
+`CHANGELOG.md` section. Release candidates are marked as prereleases. The
+release assets are the canonical `public/` files, the same set published for
+3.0.0 through 3.1.0:
 
 ```text
-expected_commit: <full 40-character reviewed commit>
-version:         X.Y.Z or X.Y.Z-rcN
-confirm:         BUILD <the exact version above>
+BUILD-METADATA.txt
+RELEASE-NOTES.md
+SHA256SUMS
+activity-relay_<debian-version>_amd64.deb
+activity-relay_<version>_amd64.cdx.json
+activity-relay_<version>_linux_amd64_arm64.oci.tar
 ```
 
-The versioned release-notes file must record both:
+The assets are taken from the re-extracted and checksum-verified canonical tar.
+Publication is idempotent: re-running the workflow for the same tag updates the
+existing release, keeps assets whose content is unchanged, and replaces changed
+or unexpected assets. The workflow never creates a tag. It publishes the
+container image as the OCI archive asset and does not push images to a
+container registry.
 
-```text
-- Application version: `X.Y.Z` or `X.Y.Z-rcN`
-- Debian package version: `X.Y.Z-1` or `X.Y.Z~rcN-1`
-```
+Publication uses the automatic Forgejo Actions token (`github.token`), which
+has write access to this repository. No additional repository secret is
+required.
 
-The workflow must produce one retained deterministic
-`activity-relay-canonical.tar` containing the complete `public/` and `evidence/`
-trees. Verify `public/SHA256SUMS`, inspect `BUILD-METADATA.txt`, the Debian
-metadata and Lintian output, and the OCI index evidence. The OCI archive must
-contain both `linux/amd64` and `linux/arm64`, and both exact archived images must
-report the requested application version when executed.
+To rebuild and republish an existing tag, for example after a transient runner
+failure, re-run the failed workflow run, or dispatch **Canonical Release** on
+the tag, or dispatch it on `master` with the `tag` input set to the existing
+tag.
 
 Forgejo's outer Actions artifact wrapper is transport only. It may rewrite ZIP
 entry timestamps and other metadata, so it is not a release identity or checksum
@@ -239,32 +273,26 @@ builds the carrier twice and requires byte identity before upload; the packaging
 script re-extracts the carrier and revalidates `public/SHA256SUMS` before
 returning success.
 
-After downloading a Forgejo Actions artifact, extract its outer wrapper and then
-extract `activity-relay-canonical.tar`. Perform release acceptance and later
-publication from the resulting `public/` assets rather than directly from the
-outer wrapper.
+## Tag the release commit
 
-Passing this workflow means the canonical release bytes were built and retained; it
-does **not** mean they were tagged or published. Those are later gates.
-
-## Tag the tested commit
-
-Do not create a new release tag until the canonical Forgejo release workflow
-has passed on the exact release-preparation commit, the retained bytes have been
-inspected, and the exact-byte publication path has been proven. Then tag only
-the exact reviewed Forgejo commit:
+After the release preparation is merged into `master` and its push CI has
+passed, tag the merged `master` commit and push the tag to Forgejo:
 
 ```bash
 git switch master
 git pull --ff-only origin master
 
 git tag -s vX.Y.Z -m 'Activity-Relay vX.Y.Z'
-git push origin vX.Y.Z
+GIT_SSH_COMMAND='ssh -o IdentitiesOnly=yes -i ~/.ssh/id_ed25519' \
+  git push origin vX.Y.Z
 ```
+
+The tag push builds and publishes the release. Watch the **Canonical Release**
+run in Forgejo Actions, then verify the published release.
 
 Promote a validated release candidate by creating a new stable preparation
 commit and a new stable `vX.Y.Z` tag. Never move or rename the published RC tag.
-For a future release candidate, use its complete `vX.Y.Z-rcN` tag and matching
+For a release candidate, use its complete `vX.Y.Z-rcN` tag and matching
 versioned release-notes file. Do not move an already-published release tag;
 correct mistakes with another release candidate or patch release.
 
@@ -280,15 +308,14 @@ release workflow is manual and validation-only: it may validate an existing tag
 and retain ephemeral Actions artifacts, but it does not create GitHub Releases,
 push container images, or move mutable container tags.
 
-`.forgejo/workflows/release.yml` is the manual canonical release build. It
-requires the exact reviewed commit, application version, and explicit `BUILD
-<version>` confirmation; re-runs source/package/container validation; emits one
-checksummed Debian package, CycloneDX SBOM, multi-architecture OCI archive,
-release-note copy, build metadata, and retained evidence tree; wraps that tree in
-one deterministic metadata-preserving tar carrier; and publishes nothing
-externally. The 3.0 RC1 and RC2 cycles exercised the exact-byte build/publication
-model; current releases additionally protect canonical file metadata from the
-Forgejo artifact transport layer.
+`.forgejo/workflows/release.yml` is the canonical release workflow. A `v*` tag
+push, or a manual dispatch on an existing tag, checks the tag against the
+repository version and `master`; re-runs source/package/container validation;
+emits one checksummed Debian package, CycloneDX SBOM, multi-architecture OCI
+archive, release-note copy, build metadata, and retained evidence tree; wraps
+that tree in one deterministic metadata-preserving tar carrier; and publishes
+the Forgejo release with the canonical public assets. Current releases protect
+canonical file metadata from the Forgejo artifact transport layer.
 
 ## Smoke tests
 

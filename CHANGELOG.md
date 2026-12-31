@@ -1,5 +1,16 @@
 # Changelog
 
+## [Unreleased]
+
+### CI
+
+- Publish Forgejo releases automatically when a `v*` version tag is pushed.
+  The **Canonical Release** workflow checks that the tag matches the repository
+  version and is on `master`, re-runs the release validation, builds the
+  canonical artifacts, and publishes the release with those assets and the
+  versioned release notes. The manual dispatch remains available to rebuild an
+  existing tag. See `docs/RELEASING.md`.
+
 ## [3.1.1] - 2026-12-31
 
 ### Security
