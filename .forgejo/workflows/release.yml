@@ -7,9 +7,14 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing v* tag to rebuild and republish (optional when the workflow runs on the tag itself)
+        description: Existing v* tag to rebuild and republish, or to mirror to GitHub (optional when the workflow runs on the tag itself)
         required: false
         type: string
+      mirror_only:
+        description: Only copy the existing Forgejo release for the tag to GitHub, without rebuilding or republishing
+        required: false
+        type: boolean
+        default: false
 
 # One release run per tag at a time; never cancel a run that may be publishing.
 concurrency:
@@ -33,6 +38,7 @@ jobs:
           fetch-depth: 0
 
       - name: Require a valid release tag on master
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.mirror_only) }}
         id: identity
         shell: bash
         env:
@@ -45,12 +51,14 @@ jobs:
           scripts/release/check-release-identity.sh
 
       - name: Set up exact Go 1.26.12
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.mirror_only) }}
         uses: https://data.forgejo.org/actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
         with:
           go-version: "1.26.12"
           cache: true
 
       - name: Install release tooling
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.mirror_only) }}
         shell: bash
         run: |
           set -Eeuo pipefail
@@ -68,6 +76,7 @@ jobs:
           rm -rf /var/lib/apt/lists/*
 
       - name: Require exact source package version
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.mirror_only) }}
         shell: bash
         run: |
           set -Eeuo pipefail
@@ -82,6 +91,7 @@ jobs:
             "docs/releases/v${VERSION}.md"
 
       - name: Release validation
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.mirror_only) }}
         shell: bash
         run: |
           set -Eeuo pipefail
@@ -122,6 +132,7 @@ jobs:
           python3 -m unittest discover -s contrib/ops -p 'test_*.py'
 
       - name: Verify isolated Docker engine
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.mirror_only) }}
         shell: bash
         run: |
           set -Eeuo pipefail
@@ -138,6 +149,7 @@ jobs:
           docker info >/dev/null
 
       - name: Validate Caddy example
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.mirror_only) }}
         shell: bash
         run: |
           set -Eeuo pipefail
@@ -159,6 +171,7 @@ jobs:
           test "$status" = "0"
 
       - name: Build canonical Debian and SBOM bytes once
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.mirror_only) }}
         shell: bash
         run: |
           set -Eeuo pipefail
@@ -176,15 +189,18 @@ jobs:
           test -s "activity-relay_${VERSION}_amd64.cdx.json"
 
       - name: Set up QEMU
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.mirror_only) }}
         uses: https://data.forgejo.org/docker/setup-qemu-action@96fe6ef7f33517b61c61be40b68a1882f3264fb8
         with:
           image: docker.io/tonistiigi/binfmt:qemu-v10.2.3-68@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
           platforms: arm64
 
       - name: Set up Buildx
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.mirror_only) }}
         uses: https://data.forgejo.org/docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c
 
       - name: Build canonical multi-architecture OCI archive once
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.mirror_only) }}
         uses: https://data.forgejo.org/docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a
         with:
           context: .
@@ -198,6 +214,7 @@ jobs:
           outputs: type=oci,dest=${{ runner.temp }}/canonical-release/public/activity-relay_${{ steps.identity.outputs.version }}_linux_amd64_arm64.oci.tar
 
       - name: Inspect exact OCI archive and finalize checksums
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.mirror_only) }}
         shell: bash
         run: |
           set -Eeuo pipefail
@@ -277,6 +294,7 @@ jobs:
           sha256sum -c SHA256SUMS
 
       - name: Wrap canonical release artifact set with preserved metadata
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.mirror_only) }}
         shell: bash
         run: |
           set -Eeuo pipefail
@@ -292,6 +310,7 @@ jobs:
           sha256sum "$BUNDLE"
 
       - name: Upload canonical release artifact set
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.mirror_only) }}
         uses: https://code.forgejo.org/actions/upload-artifact@ff15f0306b3f739f7b6fd43fb5d26cd321bd4de5
         with:
           name: activity-relay-${{ steps.identity.outputs.version }}-canonical-${{ steps.identity.outputs.commit }}
@@ -300,6 +319,7 @@ jobs:
           retention-days: 30
 
       - name: Publish Forgejo release
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.mirror_only) }}
         shell: bash
         env:
           FORGEJO_TOKEN: ${{ github.token }}
@@ -321,3 +341,45 @@ jobs:
           export RELEASE_PUBLIC_DIR="$PUBLISH/public"
           export RELEASE_NOTES_FILE="$RUNNER_TEMP/release-notes.md"
           python3 scripts/release/publish-forgejo-release.py
+
+      - name: Mirror Forgejo release to GitHub
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.mirror_only) }}
+        shell: bash
+        env:
+          GH_RELEASE_MIRROR_TOKEN: ${{ secrets.GH_RELEASE_MIRROR_TOKEN }}
+          FORGEJO_TOKEN: ${{ github.token }}
+          GITHUB_MIRROR_REPOSITORY: thystra/Activity-Relay
+        run: |
+          set -Eeuo pipefail
+          export RELEASE_TAG
+          python3 scripts/release/mirror-release-to-github.py
+
+      - name: Mirror existing Forgejo release to GitHub (mirror only)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.mirror_only }}
+        shell: bash
+        env:
+          GH_RELEASE_MIRROR_TOKEN: ${{ secrets.GH_RELEASE_MIRROR_TOKEN }}
+          FORGEJO_TOKEN: ${{ github.token }}
+          GITHUB_MIRROR_REPOSITORY: thystra/Activity-Relay
+          RELEASE_REF: ${{ github.ref }}
+          RELEASE_DISPATCH_TAG: ${{ inputs.tag }}
+        run: |
+          set -Eeuo pipefail
+          # Mirror-only runs from master and names an older tag, so check the
+          # tag itself rather than the checked-out master commit.
+          TAG="${RELEASE_DISPATCH_TAG:-${RELEASE_REF#refs/tags/}}"
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc[1-9][0-9]*)?$ ]]; then
+            echo "::error::mirror_only needs an existing release tag: set the tag input, or run the workflow on the tag"
+            exit 1
+          fi
+          git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null || {
+            echo "::error::tag ${TAG} does not exist"
+            exit 1
+          }
+          git fetch --no-tags origin "+refs/heads/master:refs/remotes/origin/master"
+          git merge-base --is-ancestor "refs/tags/${TAG}^{commit}" refs/remotes/origin/master || {
+            echo "::error::tag ${TAG} is not on master"
+            exit 1
+          }
+          export RELEASE_TAG="$TAG"
+          python3 scripts/release/mirror-release-to-github.py

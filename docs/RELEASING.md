@@ -296,6 +296,83 @@ For a release candidate, use its complete `vX.Y.Z-rcN` tag and matching
 versioned release-notes file. Do not move an already-published release tag;
 correct mistakes with another release candidate or patch release.
 
+## GitHub release mirror
+
+Forgejo remains the release-byte authority. After the Forgejo release is
+published, the **Canonical Release** workflow copies it to the GitHub mirror
+`thystra/Activity-Relay` with `scripts/release/mirror-release-to-github.py`.
+The GitHub release gets the same release body, the same prerelease flag, and
+the same assets. GitHub only receives copies; nothing is built on GitHub.
+
+The mirror script:
+
+- reads the published Forgejo release for the tag and downloads its assets,
+  then checks that they match the release's `SHA256SUMS`;
+- never creates a tag on GitHub. It waits up to 15 minutes for the Forgejo
+  push mirror to deliver the tag, and checks that the GitHub tag resolves to
+  the same commit as the Forgejo tag;
+- creates the GitHub release for that existing tag, or updates it when it
+  already exists. Assets whose content is identical are kept, changed assets
+  are replaced, and unexpected assets are removed, so re-runs do not create
+  duplicates. It then downloads the GitHub assets again and checks them
+  against the Forgejo assets;
+- marks `-rcN` releases as prereleases with `make_latest` set to `false`.
+
+If the Forgejo Actions secret `GH_RELEASE_MIRROR_TOKEN` is not configured, the
+mirror step prints a warning and succeeds without contacting GitHub; the
+Forgejo release is unaffected. If the secret is configured and mirroring
+fails, the step fails visibly. The Forgejo release has already been published
+at that point; fix the cause and use the mirror-only mode below.
+
+The GitHub workflows stay validation-only. None of them runs on GitHub
+`release` events, and creating a release through the API does not push commits
+or tags.
+
+### Secret setup
+
+1. On GitHub, open **Settings**, **Developer settings**, **Personal access
+   tokens**, **Fine-grained tokens**, and generate a new token:
+   - Resource owner: `thystra`.
+   - Repository access: **Only select repositories**, only
+     `thystra/Activity-Relay`.
+   - Repository permissions: **Contents: Read and write**. Leave the other
+     permissions at their defaults.
+   - Choose an expiration and note the renewal date.
+2. In Forgejo, open `alan/activity-relay`, then **Settings**, **Actions**,
+   **Secrets**, and add a repository secret named `GH_RELEASE_MIRROR_TOKEN`
+   with the token as its value.
+
+The token is only passed to the mirror step and is never printed.
+
+### Mirror an existing release (mirror only)
+
+To copy an existing Forgejo release to GitHub without rebuilding or
+republishing it, dispatch **Canonical Release** on `master` with:
+
+```text
+tag:         vX.Y.Z
+mirror_only: true
+```
+
+This works for older tags, because the workflow definition comes from
+`master`, and mirror-only mode checks the named tag itself rather than the
+checked-out `master` commit. The same mode can be dispatched on the tag itself
+with `mirror_only` set and `tag` left empty.
+
+For `v3.1.1`, which was tagged before the mirror step existed, use the Forgejo
+web UI after this change is merged: **Actions**, **Canonical Release**, **Run
+workflow**, choose branch `master`, set `tag` to `v3.1.1`, enable
+`mirror_only`, and run it. With an API token that can dispatch workflows, the
+equivalent API call is:
+
+```bash
+curl --fail-with-body -X POST \
+  -H "Authorization: token $FORGEJO_TOKEN" \
+  -H "Content-Type: application/json" \
+  --data '{"ref":"master","inputs":{"tag":"v3.1.1","mirror_only":true}}' \
+  https://forgejo.argentwolf.org/api/v1/repos/alan/activity-relay/actions/workflows/release.yml/dispatches
+```
+
 ## Current workflow behavior
 
 Forgejo push and pull-request CI is authoritative for source validation. It
@@ -314,7 +391,8 @@ repository version and `master`; re-runs source/package/container validation;
 emits one checksummed Debian package, CycloneDX SBOM, multi-architecture OCI
 archive, release-note copy, build metadata, and retained evidence tree; wraps
 that tree in one deterministic metadata-preserving tar carrier; and publishes
-the Forgejo release with the canonical public assets. Current releases protect
+the Forgejo release with the canonical public assets, then copies that
+release to the GitHub mirror. Current releases protect
 canonical file metadata from the Forgejo artifact transport layer.
 
 ## Smoke tests
