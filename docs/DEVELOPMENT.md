@@ -93,6 +93,6 @@ Use the focused protocol documents when changing wire behavior:
 ## Release preparation
 
 Before tagging any release, follow the complete checklist in
-[`RELEASING.md`](RELEASING.md). The canonical Forgejo artifact workflow is the
-release-byte authority; GitHub remains a downstream mirror and independent
+[`RELEASING.md`](RELEASING.md). The canonical Forgejo release workflow, run by
+the version tag push, is the release-byte authority; GitHub remains a downstream mirror and independent
 validation surface.

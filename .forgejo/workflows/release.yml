@@ -1,20 +1,20 @@
-name: Canonical Release Artifacts
+name: Canonical Release
 
 on:
+  push:
+    tags:
+      - "v*"
   workflow_dispatch:
     inputs:
-      expected_commit:
-        description: Exact reviewed commit to build
-        required: true
+      tag:
+        description: Existing v* tag to rebuild and republish (optional when the workflow runs on the tag itself)
+        required: false
         type: string
-      version:
-        description: Exact application version, for example 3.0.0 or 3.0.1-rc1
-        required: true
-        type: string
-      confirm:
-        description: Type BUILD followed by the exact version
-        required: true
-        type: string
+
+# One release run per tag at a time; never cancel a run that may be publishing.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   canonical:
@@ -22,9 +22,6 @@ jobs:
     runs-on: forgejo-workstation
     timeout-minutes: 90
     env:
-      RELEASE_EXPECTED_COMMIT: ${{ inputs.expected_commit }}
-      RELEASE_VERSION: ${{ inputs.version }}
-      RELEASE_CONFIRMATION: ${{ inputs.confirm }}
       PYTHONDONTWRITEBYTECODE: "1"
 
     steps:
@@ -32,21 +29,20 @@ jobs:
         uses: https://data.forgejo.org/actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           persist-credentials: false
+          # Full history and tags so the tagged commit can be checked against master.
+          fetch-depth: 0
 
-      - name: Require exact reviewed dispatch identity
+      - name: Require a valid release tag on master
+        id: identity
         shell: bash
+        env:
+          RELEASE_EVENT_NAME: ${{ github.event_name }}
+          RELEASE_REF: ${{ github.ref }}
+          RELEASE_DISPATCH_TAG: ${{ inputs.tag }}
         run: |
           set -Eeuo pipefail
-          VERSION="$RELEASE_VERSION"
-
-          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc[1-9][0-9]*)?$ ]]
-          test "$RELEASE_CONFIRMATION" = "BUILD $VERSION"
-          test "$(git rev-parse HEAD)" = "$RELEASE_EXPECTED_COMMIT"
-          test -z "$(git status --porcelain=v1 --untracked-files=all)"
-          test -f "docs/releases/v${VERSION}.md"
-          grep -Fq "# Activity-Relay v${VERSION}" "docs/releases/v${VERSION}.md"
-          grep -Fq -- "- Application version: \`${VERSION}\`" \
-            "docs/releases/v${VERSION}.md"
+          git fetch --no-tags origin "+refs/heads/master:refs/remotes/origin/master"
+          scripts/release/check-release-identity.sh
 
       - name: Set up exact Go 1.26.12
         uses: https://data.forgejo.org/actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
@@ -196,10 +192,10 @@ jobs:
           push: false
           provenance: mode=max
           sbom: true
-          tags: activity-relay:${{ inputs.version }}
+          tags: activity-relay:${{ steps.identity.outputs.version }}
           build-args: |
-            VERSION=${{ inputs.version }}
-          outputs: type=oci,dest=${{ runner.temp }}/canonical-release/public/activity-relay_${{ inputs.version }}_linux_amd64_arm64.oci.tar
+            VERSION=${{ steps.identity.outputs.version }}
+          outputs: type=oci,dest=${{ runner.temp }}/canonical-release/public/activity-relay_${{ steps.identity.outputs.version }}_linux_amd64_arm64.oci.tar
 
       - name: Inspect exact OCI archive and finalize checksums
         shell: bash
@@ -265,7 +261,7 @@ jobs:
             activity-relay:canonical-arm64 --version)" = \
             "relay version $VERSION"
 
-          cp "docs/releases/v${VERSION}.md" "$ROOT/public/RELEASE-NOTES.md"
+          python3 scripts/release/release-notes.py "$VERSION" "$ROOT/public/RELEASE-NOTES.md"
           {
             echo "container_format=oci-archive"
             echo "container_image=activity-relay:${VERSION}"
@@ -298,7 +294,30 @@ jobs:
       - name: Upload canonical release artifact set
         uses: https://code.forgejo.org/actions/upload-artifact@ff15f0306b3f739f7b6fd43fb5d26cd321bd4de5
         with:
-          name: activity-relay-${{ inputs.version }}-canonical-${{ inputs.expected_commit }}
+          name: activity-relay-${{ steps.identity.outputs.version }}-canonical-${{ steps.identity.outputs.commit }}
           path: ${{ runner.temp }}/activity-relay-canonical.tar
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish Forgejo release
+        shell: bash
+        env:
+          FORGEJO_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          VERSION="$RELEASE_VERSION"
+          ROOT="$RUNNER_TEMP/canonical-release"
+          PUBLISH="$RUNNER_TEMP/release-publish"
+
+          # Publish from the deterministic carrier, after re-extracting it and
+          # re-checking its checksums, so the release holds the canonical bytes.
+          rm -rf "$PUBLISH"
+          mkdir -p "$PUBLISH"
+          tar -xf "$RUNNER_TEMP/activity-relay-canonical.tar" -C "$PUBLISH"
+          (cd "$PUBLISH/public" && sha256sum -c SHA256SUMS)
+          diff -r "$ROOT/public" "$PUBLISH/public"
+
+          python3 scripts/release/release-notes.py "$VERSION" "$RUNNER_TEMP/release-notes.md"
+          export RELEASE_PUBLIC_DIR="$PUBLISH/public"
+          export RELEASE_NOTES_FILE="$RUNNER_TEMP/release-notes.md"
+          python3 scripts/release/publish-forgejo-release.py
