@@ -41,10 +41,9 @@
 
 ## Current stable release
 
-`v3.1.0` is the current stable maintained-fork release line. It promotes the
-accepted 3.1.0-rc4 runtime after Directory profile/telemetry interoperability,
-startup-heartbeat recovery, manual lifecycle-command validation, and RC4
-release-artifact workflow preparation.
+`v3.1.1` is the prepared maintenance release for the stable 3.1
+maintained-fork release line. It updates the extended Go libraries and moves
+source, CI, container and release builds to Go 1.26.
 
 The release preserves the established relay actor ID, endpoints, collections,
 `#main-key` identity, Redis data, existing task readability, operator-owned

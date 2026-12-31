@@ -3,9 +3,6 @@ name: Forgejo pilot smoke
 on:
   workflow_dispatch:
 
-permissions:
-  contents: read
-
 jobs:
   pilot:
     name: Repository-scoped runner smoke test
