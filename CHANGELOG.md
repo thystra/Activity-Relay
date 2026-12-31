@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [3.1.1] - 2026-12-31
 
 ### Security
 
@@ -11,6 +11,10 @@
 
 - Require Go 1.26 or later for building from source, and build CI, container
   and release artifacts with Go 1.26.
+
+### CI
+
+- Remove the ignored `permissions:` blocks from the Forgejo workflows.
 
 ## [3.1.0] - 2026-10-06
 

@@ -220,7 +220,7 @@ The runtime image includes Python 3 for resource-guard tooling and website
 generation. Extract the source before customizing it:
 
 ```bash
-export ACTIVITY_RELAY_IMAGE='ghcr.io/thystra/activity-relay:2.4.0'
+export ACTIVITY_RELAY_IMAGE='ghcr.io/thystra/activity-relay:3.1.1'
 
 mkdir -p \
   activity-relay-web \
