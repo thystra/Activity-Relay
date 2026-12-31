@@ -28,8 +28,8 @@ SOURCE_DATE_EPOCH="$(
 export SOURCE_DATE_EPOCH
 export GOTOOLCHAIN=local
 
-if [[ "$(go env GOVERSION)" != "go1.25.0" ]]; then
-    echo "release artifacts require exact Go 1.25.0; got $(go env GOVERSION)" >&2
+if [[ "$(go env GOVERSION)" != "go1.26.12" ]]; then
+    echo "release artifacts require exact Go 1.26.12; got $(go env GOVERSION)" >&2
     exit 1
 fi
 

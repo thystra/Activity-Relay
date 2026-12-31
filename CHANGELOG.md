@@ -1,5 +1,17 @@
 # Changelog
 
+## [Unreleased]
+
+### Security
+
+- Update the extended Go libraries, including `golang.org/x/crypto`,
+  `golang.org/x/sys` and `golang.org/x/text`, to releases with security fixes.
+
+### Build
+
+- Require Go 1.26 or later for building from source, and build CI, container
+  and release artifacts with Go 1.26.
+
 ## [3.1.0] - 2026-10-06
 
 ### Stable promotion
