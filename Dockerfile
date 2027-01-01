@@ -33,6 +33,9 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 
 FROM public.ecr.aws/docker/library/alpine:3.22.1
 
+# Associates future container images with the public GitHub mirror.
+LABEL org.opencontainers.image.source="https://github.com/thystra/Activity-Relay"
+
 COPY --from=build /rootfs/usr/bin/relay /usr/bin/relay
 COPY --from=build /Activity-Relay/contrib/web /usr/share/activity-relay/web
 COPY --from=build /Activity-Relay/contrib/ops/resource-guard.py /usr/lib/activity-relay/resource-guard.py
