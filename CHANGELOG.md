@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- The GitHub release mirror no longer uses the Forgejo runner's
+  `GITHUB_API_URL` and `GITHUB_UPLOAD_URL` variables, which point at
+  Forgejo and caused the first `v3.1.1` mirror run to fail. It targets the
+  GitHub API by default and refuses to send credentials when the GitHub and
+  Forgejo hosts are the same.
+
 ### CI
 
 - Publish Forgejo releases automatically when a `v*` version tag is pushed.

@@ -344,6 +344,23 @@ or tags.
 
 The token is only passed to the mirror step and is never printed.
 
+### Service addresses
+
+The mirror reads the Forgejo address from `FORGEJO_SERVER_URL` and
+`FORGEJO_API_URL`, and the GitHub address only from
+`GITHUB_MIRROR_API_URL` (default `https://api.github.com`) and
+`GITHUB_MIRROR_UPLOAD_URL` (default `https://uploads.github.com`). The
+release workflow sets all of these explicitly, together with
+`FORGEJO_REPOSITORY`. The script ignores the runner's generic
+`GITHUB_API_URL`, `GITHUB_UPLOAD_URL`, `GITHUB_SERVER_URL` and
+`GITHUB_REPOSITORY` variables, because the Forgejo runner sets them to the
+Forgejo instance.
+
+Before sending any request, the script fails if the GitHub API or upload host
+is the same as the Forgejo host, or if the Forgejo host is a GitHub host. Each
+token is sent only to its own service. A redirect to another host, such as the
+storage host that serves a GitHub asset, is followed without the token.
+
 ### Mirror an existing release (mirror only)
 
 To copy an existing Forgejo release to GitHub without rebuilding or

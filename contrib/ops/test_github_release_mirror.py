@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Tests for scripts/release/mirror-release-to-github.py using mock Forgejo and GitHub APIs."""
+import contextlib
 import hashlib
+import importlib.util
+import io
 import http.server
 import json
 import os
@@ -11,6 +14,8 @@ import tempfile
 import threading
 import unittest
 import urllib.parse
+import urllib.request
+from unittest import mock
 
 REPOSITORY = pathlib.Path(__file__).resolve().parents[2]
 SCRIPT = REPOSITORY / "scripts" / "release" / "mirror-release-to-github.py"
@@ -34,11 +39,18 @@ class State:
         self.next_id = 1
         self.calls = []
         self.github_requests = 0
+        self.auth_log = []
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
+
+    def parse_request(self):
+        ok = super().parse_request()
+        if ok:
+            self.server.state.auth_log.append((self.path, self.headers.get("Authorization")))
+        return ok
 
     def send_bytes(self, status, data, ctype="application/json"):
         self.send_response(status)
@@ -55,7 +67,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     @property
     def base(self):
-        return f"http://127.0.0.1:{self.server.server_port}"
+        return f"http://localhost:{self.server.server_port}"
 
     def do_GET(self):
         st = self.server.state
@@ -219,15 +231,20 @@ class MirrorReleaseTests(unittest.TestCase):
     def run_mirror(self, token="mirror-token", tag=None, **extra):
         port = self.server.server_port
         env = dict(os.environ)
-        for key in ("GH_RELEASE_MIRROR_TOKEN", "GITHUB_MIRROR_REPOSITORY"):
+        for key in (
+            "GH_RELEASE_MIRROR_TOKEN", "GITHUB_MIRROR_REPOSITORY",
+            "GITHUB_MIRROR_API_URL", "GITHUB_MIRROR_UPLOAD_URL",
+            "FORGEJO_SERVER_URL", "FORGEJO_API_URL", "FORGEJO_REPOSITORY",
+            "FORGEJO_TOKEN",
+        ):
             env.pop(key, None)
         env.update({
             "RELEASE_TAG": tag or self.tag,
             "GITHUB_MIRROR_REPOSITORY": "thystra/Activity-Relay",
             "FORGEJO_REPOSITORY": "alan/activity-relay",
             "FORGEJO_API_URL": f"http://127.0.0.1:{port}/forgejo/api/v1",
-            "GITHUB_API_URL": f"http://127.0.0.1:{port}/github",
-            "GITHUB_UPLOAD_URL": f"http://127.0.0.1:{port}/github",
+            "GITHUB_MIRROR_API_URL": f"http://localhost:{port}/github",
+            "GITHUB_MIRROR_UPLOAD_URL": f"http://localhost:{port}/github",
             "MIRROR_TAG_WAIT_SECONDS": "2",
             "MIRROR_TAG_POLL_SECONDS": "0.2",
             "MIRROR_WORK_DIR": str(self.dir),
@@ -314,7 +331,7 @@ class MirrorReleaseTests(unittest.TestCase):
                 asset["data"] = b"stale"
         assets.append({
             "id": 999, "name": "stray.txt", "data": b"stray",
-            "url": f"http://127.0.0.1:{self.server.server_port}/github/asset/999",
+            "url": f"http://localhost:{self.server.server_port}/github/asset/999",
         })
         result = self.run_mirror()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -337,6 +354,142 @@ class MirrorReleaseTests(unittest.TestCase):
         self.assertEqual(self.state.github_requests, 0)
         self.assertEqual(self.state.github_releases, {})
 
+    def load_script(self):
+        spec = importlib.util.spec_from_file_location("mirror_release_to_github", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def test_runner_github_variables_do_not_change_github_target(self):
+        module = self.load_script()
+        port = self.server.server_port
+        requests = []
+        real_build_opener = urllib.request.build_opener
+
+        class Recorder(urllib.request.BaseHandler):
+            handler_order = 100
+
+            def https_open(self, req):
+                requests.append((req.get_method(), req.full_url, req.get_header("Authorization")))
+                raise module.MirrorError("captured GitHub request")
+
+        def build(*handlers):
+            return real_build_opener(*handlers, Recorder())
+
+        env = {
+            "RELEASE_TAG": self.tag,
+            "GH_RELEASE_MIRROR_TOKEN": "mirror-token",
+            "FORGEJO_TOKEN": "forgejo-token",
+            "GITHUB_MIRROR_REPOSITORY": "thystra/Activity-Relay",
+            "FORGEJO_REPOSITORY": "alan/activity-relay",
+            "FORGEJO_API_URL": f"http://127.0.0.1:{port}/forgejo/api/v1",
+            "GITHUB_SERVER_URL": "https://forgejo.argentwolf.org",
+            "GITHUB_API_URL": "https://forgejo.argentwolf.org/api/v1",
+            "GITHUB_UPLOAD_URL": "https://forgejo.argentwolf.org/api/uploads",
+            "GITHUB_REPOSITORY": "alan/activity-relay",
+            "MIRROR_TAG_WAIT_SECONDS": "0",
+            "MIRROR_WORK_DIR": str(self.dir),
+            "no_proxy": "*",
+        }
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(module.urllib.request, "build_opener", side_effect=build), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            result = module.main()
+        self.assertEqual(result, 1, out.getvalue())
+        self.assertEqual(requests, [(
+            "GET",
+            "https://api.github.com/repos/thystra/Activity-Relay/git/ref/tags/v3.1.1",
+            "Bearer mirror-token",
+        )])
+        for path, auth in self.state.auth_log:
+            self.assertTrue(path.startswith("/forgejo/"), path)
+            self.assertEqual(auth, "token forgejo-token")
+
+        defaults = module.GitHub(
+            module.DEFAULT_GITHUB_API_URL, module.DEFAULT_GITHUB_UPLOAD_URL,
+            "thystra/Activity-Relay", "mirror-token",
+        )
+        self.assertEqual(defaults.upload, "https://uploads.github.com")
+        self.assertEqual(
+            {origin[1] for origin in defaults.http.allowed_origins},
+            {"api.github.com", "uploads.github.com"},
+        )
+
+    def test_same_host_guard_refuses_before_sending_credentials(self):
+        port = self.server.server_port
+        forgejo = f"http://127.0.0.1:{port}"
+        cases = [
+            {"GITHUB_MIRROR_API_URL": forgejo + "/github"},
+            {"GITHUB_MIRROR_UPLOAD_URL": forgejo + "/github"},
+            {"GITHUB_MIRROR_API_URL": "https://127.0.0.1:444/api/v1"},
+            {
+                "FORGEJO_SERVER_URL": forgejo,
+                "GITHUB_MIRROR_API_URL": forgejo + "/github",
+            },
+        ]
+        for case in cases:
+            with self.subTest(case=case):
+                self.state.auth_log.clear()
+                result = self.run_mirror(FORGEJO_TOKEN="forgejo-token", **case)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("same as the Forgejo host", result.stderr)
+                self.assertEqual(self.state.auth_log, [])
+                self.assertNotIn("mirror-token", result.stdout + result.stderr)
+
+    def test_forgejo_target_cannot_be_github(self):
+        result = self.run_mirror(FORGEJO_TOKEN="forgejo-token", FORGEJO_API_URL="https://api.github.com")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Forgejo host is a GitHub host", result.stderr)
+        self.assertEqual(self.state.auth_log, [])
+
+    def test_forgejo_variables_are_required_instead_of_runner_fallbacks(self):
+        result = self.run_mirror(
+            FORGEJO_REPOSITORY="",
+            GITHUB_REPOSITORY="alan/activity-relay",
+            GITHUB_SERVER_URL="https://github.com",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("FORGEJO_REPOSITORY must be owner/repo", result.stderr)
+        self.assertEqual(self.state.auth_log, [])
+
+    def test_each_token_is_sent_only_to_its_own_service(self):
+        result = self.run_mirror(FORGEJO_TOKEN="forgejo-token")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(self.state.auth_log)
+        for path, auth in self.state.auth_log:
+            if path.startswith("/forgejo/"):
+                self.assertEqual(auth, "token forgejo-token", path)
+            else:
+                self.assertEqual(auth, "Bearer mirror-token", path)
+
+    def test_asset_url_on_another_host_is_refused(self):
+        port = self.server.server_port
+        self.state.forgejo_release["assets"][0]["browser_download_url"] = (
+            f"http://localhost:{port}/github/elsewhere"
+        )
+        result = self.run_mirror(FORGEJO_TOKEN="forgejo-token")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("refusing to send credentials", result.stderr)
+        self.assertEqual(self.state.github_requests, 0)
+
+    def test_redirect_to_another_host_drops_authorization(self):
+        module = self.load_script()
+        port = self.server.server_port
+        handler = module.RedirectWithoutForeignCredentials(
+            {module.url_origin(f"http://localhost:{port}")}
+        )
+        req = urllib.request.Request(
+            f"http://localhost:{port}/github/asset/1",
+            headers={"Authorization": "Bearer mirror-token"},
+        )
+        same = handler.redirect_request(req, None, 302, "Found", {}, f"http://localhost:{port}/other")
+        self.assertEqual(same.get_header("Authorization"), "Bearer mirror-token")
+        foreign = handler.redirect_request(
+            req, None, 302, "Found", {}, "https://objects.example.invalid/asset"
+        )
+        self.assertIsNone(foreign.get_header("Authorization"))
+
     def test_rejects_invalid_tag(self):
         result = self.run_mirror(tag="master")
         self.assertNotEqual(result.returncode, 0)
@@ -357,6 +510,14 @@ class MirrorWorkflowTests(unittest.TestCase):
         self.assertIn("      mirror_only:\n", self.text)
         self.assertIn("Mirror existing Forgejo release to GitHub (mirror only)", self.text)
         self.assertIn("inputs.mirror_only", self.text)
+
+    def test_workflow_sets_explicit_mirror_and_forgejo_addresses(self):
+        mirror_steps = self.text[self.text.index("      - name: Mirror Forgejo release to GitHub"):]
+        self.assertEqual(mirror_steps.count("GITHUB_MIRROR_API_URL: https://api.github.com"), 2)
+        self.assertEqual(mirror_steps.count("GITHUB_MIRROR_UPLOAD_URL: https://uploads.github.com"), 2)
+        self.assertEqual(mirror_steps.count("FORGEJO_API_URL:"), 2)
+        for name in ("GITHUB_API_URL", "GITHUB_UPLOAD_URL", "GITHUB_SERVER_URL"):
+            self.assertNotIn("          " + name + ":", self.text)
 
     def test_github_workflows_do_not_react_to_releases(self):
         for path in (REPOSITORY / ".github" / "workflows").glob("*.yml"):

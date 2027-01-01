@@ -19,18 +19,23 @@ Environment:
                               GitHub repository. When empty, the script prints a
                               warning and exits 0 without contacting GitHub.
   GITHUB_MIRROR_REPOSITORY    GitHub owner/repo (required when the token is set)
-  FORGEJO_REPOSITORY          Forgejo owner/repo (default: GITHUB_REPOSITORY)
+  FORGEJO_REPOSITORY          Forgejo owner/repo (required when the token is set)
   FORGEJO_SERVER_URL          Forgejo base URL
-                              (default: GITHUB_SERVER_URL, then
-                              https://forgejo.argentwolf.org)
+                              (default: https://forgejo.argentwolf.org)
   FORGEJO_API_URL             full Forgejo API base, overrides FORGEJO_SERVER_URL
   FORGEJO_TOKEN               optional Forgejo token; needed for private repos
-  GITHUB_API_URL              GitHub API base (default https://api.github.com)
-  GITHUB_UPLOAD_URL           GitHub upload base (default https://uploads.github.com)
+  GITHUB_MIRROR_API_URL       GitHub API base (default https://api.github.com)
+  GITHUB_MIRROR_UPLOAD_URL    GitHub upload base (default https://uploads.github.com)
   MIRROR_TAG_WAIT_SECONDS     how long to wait for the tag on GitHub (default 900)
   MIRROR_TAG_POLL_SECONDS     delay between tag checks (default 20)
   MIRROR_WORK_DIR             directory for downloaded assets (default: a
                               temporary directory that is removed afterwards)
+
+The Forgejo runner also defines GitHub-compatible variables such as
+GITHUB_API_URL and GITHUB_SERVER_URL, pointing at the Forgejo instance. This
+script ignores all of those runner variables. Each token is sent only to the
+hosts configured for that service, and the script fails before any request if
+the GitHub and Forgejo hosts are the same.
 
 Exit status: 0 when mirrored or skipped because no token is configured;
 non-zero when a configured mirror fails.
@@ -50,6 +55,9 @@ import urllib.request
 
 TAG_PATTERN = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+(-rc[1-9][0-9]*)?$")
 USER_AGENT = "forgejo-release-mirror"
+DEFAULT_GITHUB_API_URL = "https://api.github.com"
+DEFAULT_GITHUB_UPLOAD_URL = "https://uploads.github.com"
+PUBLIC_GITHUB_HOSTS = {"github.com", "api.github.com", "uploads.github.com"}
 
 
 class MirrorError(Exception):
@@ -64,17 +72,73 @@ def warn(message: str) -> None:
     print(f"::warning::{message}", flush=True)
 
 
+def strip_query(url: str) -> str:
+    return url.split("?", 1)[0]
+
+
+def url_host(url: str) -> str:
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        parsed.port  # validate the port
+    except ValueError:
+        raise MirrorError(f"invalid URL: {strip_query(url)!r}") from None
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise MirrorError(f"invalid HTTP URL: {strip_query(url)!r}")
+    if parsed.username is not None or parsed.password is not None:
+        raise MirrorError("URLs containing credentials are not allowed")
+    return parsed.hostname.rstrip(".").lower()
+
+
+def url_origin(url: str):
+    host = url_host(url)
+    parsed = urllib.parse.urlsplit(url)
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    return parsed.scheme, host, port
+
+
+class RedirectWithoutForeignCredentials(urllib.request.HTTPRedirectHandler):
+    """Follow asset redirects, keeping Authorization only on allowed origins."""
+
+    def __init__(self, allowed_origins) -> None:
+        super().__init__()
+        self.allowed_origins = allowed_origins
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected is not None:
+            try:
+                allowed = url_origin(newurl) in self.allowed_origins
+            except MirrorError:
+                allowed = False
+            if not allowed:
+                for name in list(redirected.headers):
+                    if name.lower() == "authorization":
+                        del redirected.headers[name]
+        return redirected
+
+
 class Http:
     """Minimal JSON/binary HTTP client that never prints credentials."""
 
-    def __init__(self, token: str = "", auth_scheme: str = "token") -> None:
+    def __init__(self, token: str = "", auth_scheme: str = "token", allowed_urls=()) -> None:
         self.token = token
         self.auth_scheme = auth_scheme
+        self.allowed_origins = {url_origin(url) for url in allowed_urls}
+        self.opener = urllib.request.build_opener(
+            RedirectWithoutForeignCredentials(self.allowed_origins)
+        )
 
     def request(self, method, url, body=None, headers=None, accept="application/json"):
         hdrs = {"Accept": accept, "User-Agent": USER_AGENT}
         if self.token:
+            if url_origin(url) not in self.allowed_origins:
+                raise MirrorError(
+                    f"refusing to send credentials to {strip_query(url)}: "
+                    "the URL is not one of the configured service addresses"
+                )
             hdrs["Authorization"] = f"{self.auth_scheme} {self.token}"
+        else:
+            url_host(url)
         data = None
         if isinstance(body, (dict, list)):
             data = json.dumps(body).encode()
@@ -85,7 +149,7 @@ class Http:
             hdrs.update(headers)
         req = urllib.request.Request(url, data=data, method=method, headers=hdrs)
         try:
-            with urllib.request.urlopen(req, timeout=900) as resp:
+            with self.opener.open(req, timeout=900) as resp:
                 return resp.status, resp.read()
         except urllib.error.HTTPError as err:
             return err.code, err.read()
@@ -112,10 +176,6 @@ class Http:
         return payload
 
 
-def strip_query(url: str) -> str:
-    return url.split("?", 1)[0]
-
-
 def error_detail(payload: bytes) -> str:
     try:
         return str(json.loads(payload).get("message", ""))[:200]
@@ -135,7 +195,7 @@ class Forgejo:
     def __init__(self, api: str, repo: str, token: str) -> None:
         self.api = api.rstrip("/")
         self.repo = repo
-        self.http = Http(token, "token")
+        self.http = Http(token, "token", allowed_urls=(self.api,))
 
     def url(self, path: str) -> str:
         return f"{self.api}/repos/{self.repo}{path}"
@@ -163,7 +223,7 @@ class GitHub:
         self.api = api.rstrip("/")
         self.upload = upload.rstrip("/")
         self.repo = repo
-        self.http = Http(token, "Bearer")
+        self.http = Http(token, "Bearer", allowed_urls=(self.api, self.upload))
 
     def url(self, path: str) -> str:
         return f"{self.api}/repos/{self.repo}{path}"
@@ -369,25 +429,41 @@ def main() -> int:
         github_repo = os.environ.get("GITHUB_MIRROR_REPOSITORY", "").strip()
         if not re.fullmatch(r"[^/\s]+/[^/\s]+", github_repo):
             raise MirrorError("GITHUB_MIRROR_REPOSITORY must be owner/repo")
-        forgejo_repo = (os.environ.get("FORGEJO_REPOSITORY") or os.environ.get("GITHUB_REPOSITORY") or "").strip()
+        forgejo_repo = os.environ.get("FORGEJO_REPOSITORY", "").strip()
         if not re.fullmatch(r"[^/\s]+/[^/\s]+", forgejo_repo):
             raise MirrorError("FORGEJO_REPOSITORY must be owner/repo")
-        server = (
-            os.environ.get("FORGEJO_SERVER_URL")
-            or os.environ.get("GITHUB_SERVER_URL")
-            or "https://forgejo.argentwolf.org"
-        )
-        forgejo_api = os.environ.get("FORGEJO_API_URL") or server.rstrip("/") + "/api/v1"
+        server = os.environ.get("FORGEJO_SERVER_URL", "").strip() or "https://forgejo.argentwolf.org"
+        forgejo_api = os.environ.get("FORGEJO_API_URL", "").strip() or server.rstrip("/") + "/api/v1"
+
+        # Never read the runner's GITHUB_API_URL, GITHUB_UPLOAD_URL or other
+        # generic GITHUB_* variables here: the Forgejo runner points them at
+        # the Forgejo instance.
+        github_api = os.environ.get("GITHUB_MIRROR_API_URL", "").strip() or DEFAULT_GITHUB_API_URL
+        github_upload = os.environ.get("GITHUB_MIRROR_UPLOAD_URL", "").strip() or DEFAULT_GITHUB_UPLOAD_URL
+
+        forgejo_hosts = {url_host(forgejo_api)}
+        if os.environ.get("FORGEJO_SERVER_URL", "").strip() or not os.environ.get("FORGEJO_API_URL", "").strip():
+            forgejo_hosts.add(url_host(server))
+        github_hosts = {url_host(github_api), url_host(github_upload)}
+        overlap = forgejo_hosts & github_hosts
+        if overlap:
+            raise MirrorError(
+                "refusing to mirror: the GitHub target host is the same as the Forgejo host ("
+                + ", ".join(sorted(overlap)) + "); check GITHUB_MIRROR_API_URL, "
+                "GITHUB_MIRROR_UPLOAD_URL, FORGEJO_SERVER_URL and FORGEJO_API_URL"
+            )
+        wrong_forgejo = forgejo_hosts & PUBLIC_GITHUB_HOSTS
+        if wrong_forgejo:
+            raise MirrorError(
+                "refusing to mirror: the Forgejo host is a GitHub host ("
+                + ", ".join(sorted(wrong_forgejo)) + "); check FORGEJO_SERVER_URL and FORGEJO_API_URL"
+            )
+
         wait = env_float("MIRROR_TAG_WAIT_SECONDS", 900)
         poll = env_float("MIRROR_TAG_POLL_SECONDS", 20)
 
         forgejo = Forgejo(forgejo_api, forgejo_repo, os.environ.get("FORGEJO_TOKEN", ""))
-        github = GitHub(
-            os.environ.get("GITHUB_API_URL") or "https://api.github.com",
-            os.environ.get("GITHUB_UPLOAD_URL") or "https://uploads.github.com",
-            github_repo,
-            token,
-        )
+        github = GitHub(github_api, github_upload, github_repo, token)
 
         source = forgejo.release(tag)
         commit = forgejo.tag_commit(tag)

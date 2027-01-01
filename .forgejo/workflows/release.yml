@@ -349,6 +349,11 @@ jobs:
           GH_RELEASE_MIRROR_TOKEN: ${{ secrets.GH_RELEASE_MIRROR_TOKEN }}
           FORGEJO_TOKEN: ${{ github.token }}
           GITHUB_MIRROR_REPOSITORY: thystra/Activity-Relay
+          GITHUB_MIRROR_API_URL: https://api.github.com
+          GITHUB_MIRROR_UPLOAD_URL: https://uploads.github.com
+          FORGEJO_SERVER_URL: ${{ github.server_url }}
+          FORGEJO_API_URL: ${{ github.server_url }}/api/v1
+          FORGEJO_REPOSITORY: ${{ github.repository }}
         run: |
           set -Eeuo pipefail
           export RELEASE_TAG
@@ -361,6 +366,11 @@ jobs:
           GH_RELEASE_MIRROR_TOKEN: ${{ secrets.GH_RELEASE_MIRROR_TOKEN }}
           FORGEJO_TOKEN: ${{ github.token }}
           GITHUB_MIRROR_REPOSITORY: thystra/Activity-Relay
+          GITHUB_MIRROR_API_URL: https://api.github.com
+          GITHUB_MIRROR_UPLOAD_URL: https://uploads.github.com
+          FORGEJO_SERVER_URL: ${{ github.server_url }}
+          FORGEJO_API_URL: ${{ github.server_url }}/api/v1
+          FORGEJO_REPOSITORY: ${{ github.repository }}
           RELEASE_REF: ${{ github.ref }}
           RELEASE_DISPATCH_TAG: ${{ inputs.tag }}
         run: |
