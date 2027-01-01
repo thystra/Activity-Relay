@@ -1,0 +1,74 @@
+name: Publish container image to GHCR
+
+# Copy the canonical Forgejo-built image from the mirrored GitHub release.
+# Never rebuild the image or copy from commits or tag pushes.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing published GitHub release tag, for example v3.1.1
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+# Releases share the X.Y and latest tags; publish one release at a time.
+concurrency:
+  group: ghcr-publish-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish released multi-architecture image
+    if: ${{ github.repository == 'thystra/Activity-Relay' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      EVENT_RELEASE_TAG: ${{ github.event.release.tag_name }}
+      DISPATCH_TAG: ${{ inputs.tag }}
+      GHCR_ASSET_WAIT_SECONDS: "900"
+      PYTHONDONTWRITEBYTECODE: "1"
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Validate release tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/release/publish-ghcr.py validate
+
+      - name: Install skopeo
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends skopeo
+
+      - name: Download and verify released container archive
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 scripts/release/publish-ghcr.py download
+
+      - name: Publish verified image to GHCR and check digests
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 scripts/release/publish-ghcr.py publish
+
+      - name: Remove downloaded release files
+        if: always()
+        shell: bash
+        run: rm -rf -- "$RUNNER_TEMP/ghcr-publish"

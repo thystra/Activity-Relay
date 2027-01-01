@@ -3,7 +3,9 @@
 Forgejo at `https://forgejo.argentwolf.org/alan/activity-relay` is the
 repository and release authority. GitHub is a downstream public mirror and
 independent-validation surface; mirrored commits or tags must not cause GitHub
-to publish release artifacts or mutable container tags.
+to publish release artifacts or mutable container tags. The only publishing
+GitHub workflow copies an already released container image to GitHub Container
+Registry; see [GitHub Container Registry](#github-container-registry).
 
 The GitHub release workflow is deliberately manual and validation-only.
 Forgejo owns the canonical release build and publication. Pushing a signed
@@ -324,9 +326,11 @@ Forgejo release is unaffected. If the secret is configured and mirroring
 fails, the step fails visibly. The Forgejo release has already been published
 at that point; fix the cause and use the mirror-only mode below.
 
-The GitHub workflows stay validation-only. None of them runs on GitHub
-`release` events, and creating a release through the API does not push commits
-or tags.
+Creating a release through the API does not push commits or tags. The new
+GitHub release starts the
+[GitHub Container Registry](#github-container-registry) workflow, which copies
+the released image without rebuilding it. The other GitHub workflows stay
+validation-only.
 
 ### Secret setup
 
@@ -390,6 +394,92 @@ curl --fail-with-body -X POST \
   https://forgejo.argentwolf.org/api/v1/repos/alan/activity-relay/actions/workflows/release.yml/dispatches
 ```
 
+## GitHub Container Registry
+
+After Forgejo copies a release to GitHub, the GitHub **Publish container image
+to GHCR** workflow (`.github/workflows/ghcr-publish.yml`) runs on the
+`release: published` event. It runs only in `thystra/Activity-Relay`. The
+Forgejo mirror creates GitHub releases with a personal access token, so this
+event starts the workflow automatically. Updating an existing GitHub release,
+for example by rerunning the mirror, does not start it again; use the manual
+run below.
+
+The mirror creates the GitHub release before uploading its assets, so the
+workflow waits up to 15 minutes (`GHCR_ASSET_WAIT_SECONDS`) for
+`activity-relay_<version>_linux_amd64_arm64.oci.tar` and `SHA256SUMS`.
+It downloads both with the workflow's `GITHUB_TOKEN`, verifies the archive's
+SHA-256 checksum and its OCI contents, and only then logs in to GHCR.
+
+With `skopeo copy --all --preserve-digests`, the workflow copies the original
+bytes without rebuilding. The archive's `index.json` contains one
+multi-architecture index whose `org.opencontainers.image.ref.name` is the
+version, for example `3.1.1`; both `linux/amd64` and `linux/arm64`, and their
+attestations, are preserved. The published tags are:
+
+- `ghcr.io/thystra/activity-relay:X.Y.Z`, always;
+- `ghcr.io/thystra/activity-relay:X.Y`, for the newest stable release in that
+  minor series;
+- `ghcr.io/thystra/activity-relay:latest`, for the newest stable release.
+
+Prereleases, including `vX.Y.Z-rcN`, publish only their complete version tag.
+After each push, the workflow reads the registry back and fails unless the
+published digest equals the archive's index digest. Rerunning is safe: tags
+that already contain the same digest are left unchanged. The workflow refuses
+to replace an existing `X.Y.Z` container tag with a different image.
+
+The workflow uses the built-in `GITHUB_TOKEN` with `contents: read` and
+`packages: write`; no additional secret is needed. It never changes the image
+bytes to add labels. Future images built from this Dockerfile include the
+static source label for the public GitHub mirror; earlier releases such as
+`v3.1.1` do not have it. If an image lacks the
+`org.opencontainers.image.source` label, it logs a warning and continues.
+
+### Package visibility and access
+
+The existing `ghcr.io/thystra/activity-relay` package is already public and
+linked to
+[thystra/Activity-Relay](https://github.com/thystra/Activity-Relay/pkgs/container/activity-relay).
+Before relying on the first run, check that the package settings still show
+this.
+
+Normally, the first push creates a new container package as **private**. If
+the package is private or unlinked, open the package on GitHub
+(`https://github.com/thystra?tab=packages`, then `activity-relay`):
+
+1. Choose **Connect your repository** on the package page and select
+   `thystra/Activity-Relay`.
+2. Open **Package settings**, then **Danger Zone**, **Change visibility**, and
+   choose **Public** so that users can pull the image without signing in.
+3. If the workflow fails with a denied or unauthorized error when pushing,
+   open **Package settings**, **Manage Actions access**, add
+   `thystra/Activity-Relay`, and give it the **Write** role. Then rerun the
+   workflow manually.
+
+### Publish or republish an image manually
+
+Automatic runs use the workflow in the released commit. `v3.1.1` was tagged
+and mirrored before this workflow existed, so publish its image manually.
+The same procedure reruns any release whose GitHub release and assets exist.
+
+1. Merge the workflow change and wait for Forgejo's push mirror to deliver
+   `master` to GitHub. Confirm that the GitHub release for the tag exists;
+   if it does not, use the mirror-only mode above first.
+2. On GitHub, open `thystra/Activity-Relay`, **Actions**, **Publish container
+   image to GHCR**, and choose **Run workflow**.
+3. Select branch `master`, set `tag` to `v3.1.1`, and run it.
+
+With the GitHub CLI:
+
+```bash
+gh workflow run ghcr-publish.yml --repo thystra/Activity-Relay --ref master -f tag=v3.1.1
+```
+
+Then check the image:
+
+```bash
+docker pull ghcr.io/thystra/activity-relay:3.1.1
+```
+
 ## Current workflow behavior
 
 Forgejo push and pull-request CI is authoritative for source validation. It
@@ -400,7 +490,9 @@ runner pool.
 The GitHub mirror retains independent source/container validation. Its former
 release workflow is manual and validation-only: it may validate an existing tag
 and retain ephemeral Actions artifacts, but it does not create GitHub Releases,
-push container images, or move mutable container tags.
+push container images, or move mutable container tags. The separate
+`.github/workflows/ghcr-publish.yml` copies released images to GHCR as
+described above.
 
 `.forgejo/workflows/release.yml` is the canonical release workflow. A `v*` tag
 push, or a manual dispatch on an existing tag, checks the tag against the
