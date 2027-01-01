@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- Publish released multi-architecture container images to
+  `ghcr.io/thystra/activity-relay` from the GitHub release assets. The GitHub
+  workflow checks `SHA256SUMS`, copies the original image without rebuilding,
+  and verifies the published digest. Existing releases can be published with a
+  manual run. See `docs/RELEASING.md`.
+
 ### Fixed
 
 - The GitHub release mirror no longer uses the Forgejo runner's

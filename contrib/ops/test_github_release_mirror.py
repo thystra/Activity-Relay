@@ -519,10 +519,15 @@ class MirrorWorkflowTests(unittest.TestCase):
         for name in ("GITHUB_API_URL", "GITHUB_UPLOAD_URL", "GITHUB_SERVER_URL"):
             self.assertNotIn("          " + name + ":", self.text)
 
-    def test_github_workflows_do_not_react_to_releases(self):
+    def test_only_ghcr_workflow_reacts_to_releases(self):
         for path in (REPOSITORY / ".github" / "workflows").glob("*.yml"):
             text = path.read_text(encoding="utf-8")
-            self.assertNotIn("release:", text.split("jobs:", 1)[0], path.name)
+            if path.name == "ghcr-publish.yml":
+                # This workflow only copies checksum-verified released images.
+                self.assertIn('  release:\n    types: [published]\n', text)
+                self.assertNotIn("  push:", text.split("jobs:", 1)[0], path.name)
+            else:
+                self.assertNotIn("release:", text.split("jobs:", 1)[0], path.name)
 
 
 if __name__ == "__main__":

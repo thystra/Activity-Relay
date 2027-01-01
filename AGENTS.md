@@ -26,7 +26,10 @@ repository.
 - Normal maintainer pushes and release tags go to the Forgejo `origin`; mirror
   propagation to GitHub is a separate state that must be verified when it
   matters.
-- GitHub workflows must remain validation-only. They must not publish release
+- GitHub workflows remain validation-only, with one exception:
+  `.github/workflows/ghcr-publish.yml` copies the checksum-verified container
+  image from a published GitHub release to `ghcr.io/thystra/activity-relay`.
+  It never rebuilds the image. GitHub workflows must not publish release
   artifacts or mutable container tags from mirrored commits or tags.
 - Canonical release artifacts must be built and promoted by the authoritative
   Forgejo release path. If that path is unavailable, release publication is
